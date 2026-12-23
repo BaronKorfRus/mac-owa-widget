@@ -573,17 +573,19 @@ enum OWAMailPayloads {
     /// Pictures pasted into the text, attached to a saved draft as inline files its body refers
     /// to by `cid:`. A reply or a forward cannot carry attachments in `CreateItem` itself.
     static func createInlineAttachmentsSOAP(parent ref: MailItemRef, images: [MailInlineImage], attachments: [MailOutgoingFile] = []) -> String {
-        let files = images.map { image in
+        let inlineFiles = images.map { image -> String in
             "<t:FileAttachment><t:Name>\(OWACreateCalendarEventPayload.escapeXML(image.name))</t:Name>"
                 + "<t:ContentType>\(OWACreateCalendarEventPayload.escapeXML(image.contentType))</t:ContentType>"
                 + "<t:ContentId>\(OWACreateCalendarEventPayload.escapeXML(image.contentID))</t:ContentId>"
                 + "<t:IsInline>true</t:IsInline>"
                 + "<t:Content>\(image.data.base64EncodedString())</t:Content></t:FileAttachment>"
-        }.joined() + attachments.map { file in
+        }.joined()
+        let regularFiles = attachments.map { file -> String in
             "<t:FileAttachment><t:Name>\(OWACreateCalendarEventPayload.escapeXML(file.name))</t:Name>"
                 + "<t:ContentType>\(OWACreateCalendarEventPayload.escapeXML(file.contentType))</t:ContentType>"
                 + "<t:IsInline>false</t:IsInline><t:Content>\(file.data.base64EncodedString())</t:Content></t:FileAttachment>"
         }.joined()
+        let files = inlineFiles + regularFiles
         return soapEnvelope("""
             <m:CreateAttachment>
               <m:ParentItemId Id="\(OWACreateCalendarEventPayload.escapeXML(ref.id))"\(ref.changeKey.map { " ChangeKey=\"" + OWACreateCalendarEventPayload.escapeXML($0) + "\"" } ?? "")/>

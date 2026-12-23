@@ -75,7 +75,14 @@ final class MailComposeModel: ObservableObject {
         cc = request.cc
         subject = request.subject
         body = RichText(plain: request.body)
-        let initialFormat = request.bodyFormat ?? (request.htmlSource == nil ? service.settings.formatPolicy.resolve(request.original) : .html)
+        let initialFormat: MailBodyFormat
+        if let requested = request.bodyFormat {
+            initialFormat = requested
+        } else if request.htmlSource != nil {
+            initialFormat = .html
+        } else {
+            initialFormat = service.settings.formatPolicy.resolve(request.original)
+        }
         format = initialFormat
         htmlSource = initialFormat == .html ? request.htmlSource : nil
         if initialFormat == .text, let originalSource = request.htmlSource {
@@ -466,7 +473,7 @@ struct MailComposeView: View {
             .padding(.vertical, 9)
             Divider()
             HStack {
-                MailFormatPicker(format: Binding(get: { model.format }, set: model.selectFormat), localization: localization)
+                MailFormatPicker(format: Binding(get: { model.format }, set: { model.selectFormat($0) }), localization: localization)
                     .disabled(!model.bodyImages.isEmpty || !model.validBody)
                 if model.format == .html && model.htmlSource == nil {
                     RichTextToolbar(controller: editorController)

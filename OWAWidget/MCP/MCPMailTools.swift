@@ -1228,7 +1228,13 @@ final class MCPMailTools {
         if let value = arguments["attachment_paths"], value.arrayValue?.isEmpty != true, !canAttachFiles() {
             return .failure(uploadDisabled)
         }
-        let localFiles = try MCPMailFile.proposals(arguments["attachment_paths"])
+        let localFiles: [MCPMailFile]
+        if let files = arguments["attachment_files"] {
+            guard canAttachFiles(), arguments["attachment_paths"] == nil else { throw uploadDisabled }
+            localFiles = try MCPMailFile.uploads(files)
+        } else {
+            localFiles = try MCPMailFile.proposals(arguments["attachment_paths"])
+        }
         let account = try mailAccount(arguments)
         guard let kind = arguments["kind"]?.stringValue.flatMap({ raw -> MailOutgoing.Kind? in
             switch raw {

@@ -1,4 +1,5 @@
 import Combine
+import CryptoKit
 import Darwin
 import Foundation
 import UniformTypeIdentifiers
@@ -9,6 +10,7 @@ struct MCPMailFile: Sendable, Equatable {
     let path: String
     let size: Int
     private let revision: String
+    fileprivate var payload: Data?
     var name: String { (path as NSString).lastPathComponent }
     var identity: String { "\(path.utf8.count):\(path):\(revision)" }
 
@@ -53,7 +55,27 @@ struct MCPMailFile: Sendable, Equatable {
         "\(info.st_dev):\(info.st_ino):\(info.st_size):\(info.st_ctimespec.tv_sec):\(info.st_ctimespec.tv_nsec):\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec)"
     }
 
+    static func uploads(_ value: JSONValue) throws -> [Self] {
+        guard let items = value.arrayValue, items.count <= 5 else { throw unavailable }
+        var seen = Set<String>()
+        var remaining = MailInlineImage.maxTotalBytes
+        return try items.map { item in
+            guard let name = item["name"]?.stringValue, !name.isEmpty, name.utf8.count <= 255,
+                  name == name.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !name.hasPrefix("."), !name.contains("/"), !name.contains("\\"), !name.contains(":"),
+                  !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+                  !MCPMeetingTextPolicy.containsHiddenCharacters(name),
+                  !MCPMeetingTextPolicy.containsBidiControls(name), seen.insert(name.lowercased()).inserted,
+                  let encoded = item["base64"]?.stringValue, encoded.utf8.count <= 4 * ((remaining + 2) / 3),
+                  let data = Data(base64Encoded: encoded), !data.isEmpty, data.count <= remaining
+            else { throw MCPToolError("Invalid upload. Use unique plain filenames and base64, up to 6 MiB total.") }
+            remaining -= data.count
+            return Self(path: "LAN/" + name, size: data.count, revision: Data(SHA256.hash(data: data)).base64EncodedString(), payload: data)
+        }
+    }
+
     func read() throws -> MailOutgoingFile {
+        if let payload { return MailOutgoingFile(name: name, contentType: "application/octet-stream", data: payload) }
         let fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW_ANY)
         guard fd >= 0 else { throw Self.unavailable }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -83,9 +105,13 @@ final class MCPMailFileSelection: ObservableObject, Equatable {
     func add(_ urls: [URL]) {
         do {
             guard urls.allSatisfy(\.isFileURL) else { throw MCPToolError("Expected local files") }
-            let paths = files.map(\.path) + urls.map(\.path)
-            let next = try MCPMailFile.proposals(.array(paths.map(JSONValue.string)))
-            guard next.starts(with: files), next.allSatisfy({ !reserved.contains($0.name.lowercased()) })
+            let previous = files.filter { $0.payload == nil }
+            let verified = try MCPMailFile.proposals(.array(previous.map { .string($0.path) }))
+            guard previous == verified else { throw MCPToolError("File changed") }
+            let paths = urls.map(\.path)
+            let next = files + (try MCPMailFile.proposals(.array(paths.map(JSONValue.string))))
+            guard next.count <= 5, next.reduce(0, { $0 + $1.size }) <= MailInlineImage.maxTotalBytes,
+                  Set(next.map { $0.name.lowercased() }).count == next.count, next.allSatisfy({ !reserved.contains($0.name.lowercased()) })
             else { throw MCPToolError("Invalid selection") }
             files = next
             failed = false

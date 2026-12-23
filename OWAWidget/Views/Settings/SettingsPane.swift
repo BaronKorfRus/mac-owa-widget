@@ -107,6 +107,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
                 "mail.settings.notify", "mail.settings.poll", "mail.settings.poll.hint", "mail.settings.section.reading",
                 "mail.list.bundle", "mail.list.groupByConversation", "mail.settings.swipeActions",
                 "mail.settings.swipeActions.hint",
+                "mail.format.policy", "mail.format.hint", "mail.format.automatic", "mail.format.html", "mail.format.text",
                 "mail.settings.markRead", "mail.settings.privacy",
             ]
         case .colleagues:
@@ -116,6 +117,8 @@ enum SettingsPane: String, CaseIterable, Identifiable {
             ]
         case .mcp:
             [
+                "lan.title", "lan.warning", "lan.hosts", "lan.peer", "lan.enable", "lan.active", "lan.address",
+                "lan.add", "lan.copy", "lan.revoke", "lan.mail", "lan.compare", "lan.allow", "lan.deny",
                 "mcp.access.section", "mcp.enabled", "mcp.description", "mcp.privacy.warning", "mcp.status",
                 "mcp.createMeetings", "mcp.createMeetings.description",
                 "mcp.cancelMeetings", "mcp.cancelMeetings.description", "mcp.respondMeetings", "mcp.respondMeetings.description",

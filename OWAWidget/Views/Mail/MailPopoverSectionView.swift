@@ -175,7 +175,7 @@ struct MailSettingsSections: View {
             Section {
                 Picker(localization.tr("mail.format.policy"), selection: binding(\.formatPolicy)) {
                     ForEach(MailFormatPolicy.allCases, id: \.self) { mode in
-                        Text(localization.tr("mail.format." + mode.rawValue)).tag(mode)
+                        Text(localization.tr("mail.format.\(mode.rawValue)")).tag(mode)
                     }
                 }
                 Text(localization.tr("mail.format.hint")).font(.app(.footnote)).foregroundStyle(.secondary)

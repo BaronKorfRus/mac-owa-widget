@@ -111,8 +111,10 @@ struct MCPSettingsView: View {
                 }
             }
 
-            MCPLANView().disabled(!server.isEnabled)
             Section(localization.tr("mcp.connect.section")) {
+                Text(localization.tr("mcp.connect.localOnly"))
+                    .font(.app(.footnote))
+                    .foregroundStyle(.secondary)
                 if server.isBridgeInstalled {
                     ForEach(Snippet.allCases) { snippet in
                         snippetRow(snippet)

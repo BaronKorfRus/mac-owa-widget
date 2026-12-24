@@ -116,15 +116,12 @@ enum SettingsPane: String, CaseIterable, Identifiable {
             ]
         case .mcp:
             [
-                "lan.mailOn", "lan.mailOff", "lan.offline", "lan.addHost", "lan.removeHost", "lan.newHost", "lan.saveHost", "lan.cancelHost", "lan.switchHelp", "lan.switchCopy", "lan.switchCopied",
-                "lan.title", "lan.warning", "lan.hosts", "lan.hostsHelp", "lan.auto", "lan.peer", "lan.enable", "lan.active", "lan.address",
-                "lan.request", "lan.code", "lan.wait", "lan.remaining", "lan.copy", "lan.revoke", "lan.mail", "lan.compare", "lan.allow", "lan.deny",
                 "mcp.access.section", "mcp.enabled", "mcp.description", "mcp.privacy.warning", "mcp.status",
                 "mcp.createMeetings", "mcp.createMeetings.description",
                 "mcp.cancelMeetings", "mcp.cancelMeetings.description", "mcp.respondMeetings", "mcp.respondMeetings.description",
                 "mcp.mail.attachments", "mcp.mail.attachments.description",
                 "mcp.mail.section", "mcp.mail.needsMail", "mcp.mail.read", "mcp.mail.read.description",
-                "mcp.mail.send", "mcp.mail.send.description", "mcp.mail.attachFiles", "mcp.mail.attachFiles.description", "mcp.mail.organize", "mcp.mail.organize.description", "mcp.mail.arrange", "mcp.mail.arrange.description", "mcp.mail.warning", "mcp.connect.section",
+                "mcp.mail.send", "mcp.mail.send.description", "mcp.mail.attachFiles", "mcp.mail.attachFiles.description", "mcp.mail.organize", "mcp.mail.organize.description", "mcp.mail.arrange", "mcp.mail.arrange.description", "mcp.mail.warning", "mcp.connect.section", "mcp.connect.localOnly",
                 "mcp.clients.section", "mcp.clients.ask", "mcp.journal.section",
             ]
         case .about:

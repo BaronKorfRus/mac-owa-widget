@@ -79,11 +79,10 @@ final class SettingsSearchTests: XCTestCase {
     private static func isValueText(_ key: String) -> Bool {
         let valueParts = [
             ".status.", ".before", ".group.top", ".group.bottom", ".preview", ".minutes",
-            "lan.expires", "lan.failed", "lan.task", "lan.switchTask",
             "mcp.clients.", "mcp.connect.", "mcp.approve.", "mcp.journal.", "about.version",
             "settings.accounts.empty", "settings.accounts.remove", "settings.account.",
         ]
-        let kept = ["mcp.clients.section", "mcp.clients.ask", "mcp.connect.section", "mcp.journal.section"]
+        let kept = ["mcp.clients.section", "mcp.clients.ask", "mcp.connect.section", "mcp.connect.localOnly", "mcp.journal.section"]
         return !kept.contains(key) && valueParts.contains { key.contains($0) }
     }
 
@@ -118,7 +117,7 @@ final class SettingsSearchTests: XCTestCase {
             .invitations: type("InvitationsSettingsPane", in: panes),
             .colleagues: type("ColleaguesSettingsPane", in: panes),
             .mail: type("MailSettingsSections", in: mail),
-            .mcp: try file("OWAWidget/Views/MCPSettingsView.swift") + file("OWAWidget/Views/MCPLANView.swift"),
+            .mcp: try file("OWAWidget/Views/MCPSettingsView.swift"),
             .about: try file("OWAWidget/Views/AboutView.swift"),
         ]
     }

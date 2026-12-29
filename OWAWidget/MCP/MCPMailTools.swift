@@ -1318,6 +1318,50 @@ final class MCPMailTools {
 
     // MARK: - prepare_mail
 
+    /// Exchange can preserve embedded images from the quoted message on a reply.
+    /// Verify the actual payloads as well as their source; never allow new files here.
+    private func verifyQuotedImages(_ message: MailMessage, original: MailMessage?, account: CalendarAccount) async throws {
+        guard !message.attachments.isEmpty else { return }
+        let refusal = ReviewedMail.DraftIssue.attachments
+        let limit = 5_000_000
+        guard let original, message.attachments.count <= 4, canDownloadAttachments(), canAttachFiles()
+        else { throw refusal }
+        let html = MailHTMLDocument.clientHTML(original.bodyHTML, keepAttachedImages: true)
+        var ids = Set(MailHTMLDocument.inlineImageReferences(in: html))
+        for copy in message.attachments {
+            guard copy.isInline, !copy.isItemAttachment, (1...limit).contains(copy.size),
+                  ["image/png", "image/jpeg", "image/gif"].contains(copy.contentType.lowercased()),
+                  let id = copy.contentID?.lowercased(), !id.isEmpty, ids.remove(id) != nil
+            else { throw refusal }
+            let candidates = original.attachments.filter { $0.contentID?.lowercased() == id }
+            guard candidates.count == 1, let source = candidates.first, source.isInline, !source.isItemAttachment,
+                  source.contentType.lowercased() == copy.contentType.lowercased(), source.name == copy.name,
+                  source.size == copy.size, source.id != copy.id, canDownloadAttachments()
+            else { throw refusal }
+            let expected = try await request(account, context: "mcp.mail.quotedImage") {
+                try await $0.mailAttachment(id: source.id, maxBytes: limit)
+            }
+            guard !expected.isEmpty, canDownloadAttachments() else { throw refusal }
+            let actual = try await request(account, context: "mcp.mail.reviewImage") {
+                try await $0.mailAttachment(id: copy.id, maxBytes: limit)
+            }
+            guard expected == actual, canDownloadAttachments(), canAttachFiles() else { throw refusal }
+        }
+    }
+
+    private func draftFailure(_ error: any Error) -> MCPToolResult {
+        let issue = error as? ReviewedMail.DraftIssue ?? .unavailable
+        DiagnosticLog.event("Mail review stopped before send issue=\(issue.rawValue)")
+        var result: MCPToolResult
+        if let toolError = error as? ToolError {
+            result = .failure(toolError.appending(" Nothing was sent."))
+        } else {
+            result = .failure(MCPToolError.code(for: error), "OWA Widget could not verify the draft (\(issue.rawValue)). Nothing was sent.")
+        }
+        result.draftIssue = issue
+        return result
+    }
+
     private func prepareMail(_ arguments: [String: JSONValue], _ coder: MCPDateCoder, client: String?) async throws -> MCPToolResult {
         guard canSend() else { return .failure(.settingOff(.prepareMail, Self.sendDisabledMessage)) }
         let reviewed = arguments["client_approval"] != nil
@@ -1459,23 +1503,22 @@ final class MCPMailTools {
         let prepared: MailPreparedSend
         do {
             guard let ref = try await request(account, context: "mcp.mail.draft", { try await $0.mailSend(draftRequest) }) else {
-                return .failure(.exchangeError, "Exchange did not save the draft. Nothing was sent.")
+                return draftFailure(ReviewedMail.DraftIssue.unavailable)
             }
             do {
                 let message = try await request(account, context: "mcp.mail.review") { try await $0.mailDraftForReview(ref) }
                 if let approval {
-                    guard approval.valid(at: clock()), message.id == ref.id,
-                          approval.permits(message, subject: shownSubject) else { throw MailError.recipientsUnverified }
+                    try approval.checkEnvelope(message, ref: ref, subject: shownSubject)
+                    try await verifyQuotedImages(message, original: original, account: account)
+                    guard approval.valid(at: clock()) else { throw ReviewedMail.DraftIssue.expired }
                 }
                 prepared = try MailPreparedSend.make(draft: message, outgoing: outgoing)
             } catch {
                 discardDraft(ref, account)
                 throw error
             }
-        } catch let error as ToolError {
-            throw error
         } catch {
-            return .failure(MCPToolError.code(for: error), "OWA Widget could not prepare the email: \(error.localizedDescription). Nothing was sent.")
+            return draftFailure(error)
         }
 
         // The files go up only after Send: before the panel there must be time left to read it.

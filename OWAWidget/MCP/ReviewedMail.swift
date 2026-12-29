@@ -4,6 +4,11 @@ import Foundation
 /// A dev-only capability for a paired local review UI. No caller-supplied key,
 /// confirmation flag, or model assertion can authorize an outgoing message.
 struct ReviewedMail: Sendable {
+    /// Only for a refusal before the provider has received a send request.
+    enum DraftIssue: String, Error {
+        case metadata, subject, recipients, attachments, expired, unavailable
+    }
+
     struct File: Codable, Equatable, Sendable {
         let name: String
         let sha256: String
@@ -30,15 +35,23 @@ struct ReviewedMail: Sendable {
                 && armed >= time - 135 && armed <= issued - 15 && issued <= armed + 60
         }
 
-        func permits(_ message: MailMessage, subject shown: String) -> Bool {
-            guard message.isDraft, message.ref.changeKey?.isEmpty == false,
-                  message.bcc.isEmpty, message.hiddenRecipientCount == 0,
-                  message.attachments.isEmpty, message.subject == shown else { return false }
+        func checkEnvelope(_ message: MailMessage, ref: MailItemRef, subject shown: String) throws {
+            guard message.id == ref.id, message.isDraft, message.ref.changeKey?.isEmpty == false
+            else { throw DraftIssue.metadata }
+            // Exchange can turn "Re: Topic" into "RE:Topic". Keep the topic byte-for-byte.
+            func title(_ text: String) -> String.UTF8View {
+                if (kind == "reply" || kind == "reply_all"), text.prefix(3).lowercased() == "re:" {
+                    return ("RE:" + text.dropFirst(3).drop(while: { $0 == " " })).utf8
+                }
+                return text.utf8
+            }
+            guard title(message.subject).elementsEqual(title(shown)) else { throw DraftIssue.subject }
             func exact(_ addresses: [MailAddress], _ expected: [String]) -> Bool {
                 addresses.count == expected.count &&
                 addresses.compactMap { $0.email?.lowercased() }.sorted() == expected.sorted()
             }
-            return exact(message.to, to) && exact(message.cc, cc)
+            guard message.bcc.isEmpty, message.hiddenRecipientCount == 0,
+                  exact(message.to, to), exact(message.cc, cc) else { throw DraftIssue.recipients }
         }
     }
 

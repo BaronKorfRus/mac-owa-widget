@@ -45,6 +45,8 @@ struct MCPToolResult: Sendable, Equatable {
     /// (`get_mail_attachment`), as an `image` or an embedded `resource`. Empty for every other
     /// tool, whose `content` stays the one text block.
     var binaryContent: [JSONValue] = []
+    /// Set only at the draft preparation stage, never after attempting submission.
+    var draftIssue: ReviewedMail.DraftIssue?
 
     var errorMessage: String? { error?.message }
     var errorCode: MCPErrorCode? { error?.code }
@@ -74,6 +76,10 @@ struct MCPToolResult: Sendable, Equatable {
                 "error_code": .string(error.code.rawValue),
                 "message": .string(error.message),
             ]
+            if let draftIssue {
+                fields["delivery_state"] = "not_sent"
+                fields["draft_issue"] = .string(draftIssue.rawValue)
+            }
             if let seconds = error.retryAfter {
                 fields["source"] = "owa_widget"
                 fields["retry_after"] = .int(Int64(seconds))

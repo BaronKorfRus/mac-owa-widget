@@ -200,17 +200,19 @@ final class MCPMailToolsTests: XCTestCase {
         /// Recipients Exchange adds on its own, as for a Reply-To.
         var draftExtraTo: [MailAddress] = []
         func setDraftExtraTo(_ value: [MailAddress]) { draftExtraTo = value }
+        private var replyReview: (subject: String, images: [MailAttachmentInfo])?
+        func setReplyReview(subject: String, images: [MailAttachmentInfo]) { replyReview = (subject, images) }
 
         func mailDraftForReview(_ ref: MailItemRef) async throws -> MailMessage {
             guard let outgoing = drafts[ref.id] else { throw MailError.notFound }
             let original = outgoing.reference.flatMap { reference in threads.values.flatMap(\.messages).first { $0.ref.id == reference.id } }
             return MailMessage(
                 ref: MailItemRef(id: ref.id, changeKey: "CK-DRAFT-2"), conversationID: nil, parentFolderID: "DRAFTS", kind: .note,
-                subject: outgoing.subject, from: nil,
+                subject: replyReview?.subject ?? outgoing.subject, from: nil,
                 to: outgoing.to.map { MailAddress(name: $0, email: $0) } + draftExtraTo,
                 cc: outgoing.cc.map { MailAddress(name: $0, email: $0) }, bcc: [],
                 hiddenRecipientCount: 0, received: nil, sent: nil, isRead: true, isDraft: true, importance: .normal,
-                bodyHTML: outgoing.body.plainText, preview: "", attachments: outgoing.kind == .forward ? (original?.attachments ?? []) : [],
+                bodyHTML: outgoing.body.plainText, preview: "", attachments: outgoing.kind == .forward ? (original?.attachments ?? []) : (replyReview?.images ?? []),
                 categories: [], isFlagged: false, actions: [], meeting: nil, internetMessageID: nil
             )
         }
@@ -2343,8 +2345,69 @@ final class MCPMailToolsTests: XCTestCase {
         await provider.setDraftExtraTo([MailAddress(name: "Extra", email: "extra@example.com")])
         let mismatch = await tools.call(name: "prepare_mail", arguments: args, client: nil)
         XCTAssertTrue(mismatch.isError)
+        XCTAssertEqual(mismatch.json["structuredContent"]?["delivery_state"], "not_sent")
+        XCTAssertEqual(mismatch.json["structuredContent"]?["draft_issue"], "recipients")
         let sent = await provider.sent
         XCTAssertTrue(sent.isEmpty)
+        XCTAssertTrue(confirmer.proposals.isEmpty)
+    }
+
+    func testReviewedReplyAllWithQuotedImage() async throws {
+        let key = Curve25519.Signing.PrivateKey()
+        let store = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: store) }
+        let tools = makeTools(reviewedMail: ReviewedMail(publicKey: key.publicKey.rawRepresentation, used: store))
+        let bytes = Data([137, 80, 78, 71, 13, 10, 26, 10])
+        func image(_ id: String, inline: Bool = true, cid: String = "figure@local") -> MailAttachmentInfo {
+            MailAttachmentInfo(id: id, name: "chart.png", contentType: "image/png", size: bytes.count,
+                               isInline: inline, contentID: cid, isItemAttachment: false)
+        }
+        let original = message("SOURCE-REPLY-ORIGINAL-000000000", in: "thread", isRead: true, received: 1_792_000_000,
+                               body: #"<div>See chart<img src="cid:figure@local"></div>"#, attachments: [image("source")])
+        await provider.set(conversations: [], threads: [MailThread(id: "thread", messages: [original], totalMessageCount: 1)])
+        let handle = tools.handle(original.id)
+        let issued = Int64(Self.fixtureNow.timeIntervalSince1970)
+        let to = ["additional@example.com", "g.miller@example.com", "owner@example.com"]
+        let cc = ["team@example.com", "reviewer@example.com"]
+        func submit() async throws -> MCPToolResult {
+            let receipt = ReviewedMail.Receipt(
+                scope: ReviewedMail.scope, nonce: UUID(), armed: issued - 15, issued: issued, account: account.id,
+                kind: "reply_all", source: handle, subject: original.subject, bodySHA256: ReviewedMail.digest(Data("+ Additional".utf8)),
+                to: to, cc: cc, files: []
+            )
+            let payload = try JSONEncoder().encode(receipt)
+            let proof = try key.signature(for: payload).base64EncodedString() + "." + payload.base64EncodedString()
+            return await tools.call(name: "prepare_mail", arguments: [
+                "account_id": .string(account.id.uuidString), "kind": "reply_all", "message_id": .string(handle),
+                "to": .array(to.map(JSONValue.string)), "cc": .array(cc.map(JSONValue.string)), "body_format": "text",
+                "body": "+ Additional", "use_signature": false, "client_approval": .string(proof),
+            ], client: nil)
+        }
+        await provider.setAttachment("source", bytes)
+        await provider.setAttachment("copy", Data(repeating: 1, count: bytes.count))
+        await provider.setReplyReview(subject: "RE: Budget", images: [image("copy")])
+        let substituted = try await submit()
+        XCTAssertEqual(substituted.json["structuredContent"]?["draft_issue"], "attachments")
+        XCTAssertEqual(substituted.json["structuredContent"]?["delivery_state"], "not_sent")
+        await provider.setAttachment("copy", bytes)
+        for images in [[image("copy", inline: false)], [image("copy", cid: "extra")], [image("copy"), image("copy")]] {
+            await provider.setReplyReview(subject: "RE: Budget", images: images)
+            let rejected = try await submit()
+            XCTAssertEqual(rejected.json["structuredContent"]?["draft_issue"], "attachments")
+        }
+        await provider.setReplyReview(subject: "RE: Another topic", images: [])
+        let changedSubject = try await submit()
+        XCTAssertEqual(changedSubject.json["structuredContent"]?["draft_issue"], "subject")
+        let before = await provider.sent
+        XCTAssertTrue(before.isEmpty)
+        await provider.setReplyReview(subject: "Re:Budget", images: [image("copy")])
+        let accepted = try await submit()
+        XCTAssertEqual(accepted.json["structuredContent"]?["sent"], true)
+        XCTAssertNil(accepted.json["structuredContent"]?["draft_issue"])
+        let sent = await provider.sent
+        XCTAssertEqual(sent.count, 1)
+        XCTAssertEqual(sent.first?.to, to)
+        XCTAssertEqual(sent.first?.cc, cc)
         XCTAssertTrue(confirmer.proposals.isEmpty)
     }
 

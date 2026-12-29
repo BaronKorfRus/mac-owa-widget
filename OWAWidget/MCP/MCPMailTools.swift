@@ -147,6 +147,7 @@ final class MCPMailTools {
     private var moveUndoOrder: [String] = []
     /// What get_mail_attachment may download: the attachments answers have named.
     let attachmentStore: MCPAttachmentStore
+    private let reviewedMail: ReviewedMail?
 
     init(
         calendarService: CalendarService,
@@ -168,7 +169,8 @@ final class MCPMailTools {
         timeZone: @escaping () -> TimeZone = { AppTimeZone.zone },
         uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
-        linkScheme: String = AppURLRoute.currentScheme
+        linkScheme: String = AppURLRoute.currentScheme,
+        reviewedMail: ReviewedMail? = .local
     ) {
         self.uptime = uptime
         self.homeDirectory = homeDirectory
@@ -191,6 +193,7 @@ final class MCPMailTools {
         self.clock = clock
         self.timeZoneProvider = timeZone
         self.attachmentStore = MCPAttachmentStore(clock: clock)
+        self.reviewedMail = reviewedMail
     }
 
     func call(name: String, arguments: [String: JSONValue], client: String?) async -> MCPToolResult {
@@ -1317,6 +1320,16 @@ final class MCPMailTools {
 
     private func prepareMail(_ arguments: [String: JSONValue], _ coder: MCPDateCoder, client: String?) async throws -> MCPToolResult {
         guard canSend() else { return .failure(.settingOff(.prepareMail, Self.sendDisabledMessage)) }
+        let reviewed = arguments["client_approval"] != nil
+        if reviewed {
+            guard reviewedMail != nil, arguments["client_approval"]?.stringValue != nil, isEnabled(),
+                  arguments["body_format"] == "text", arguments["use_signature"] == false,
+                  let route = arguments["kind"]?.stringValue, ["new", "reply", "reply_all"].contains(route),
+                  (route == "new" ? arguments["message_id"] == nil : arguments["subject"] == nil),
+                  Set(arguments.keys).isSubset(of: ["kind", "to", "cc", "body", "body_format", "subject",
+                      "message_id", "account_id", "attachments", "use_signature", "client_approval"])
+            else { return .failure(.invalidArgument, "Invalid local mail review. Nothing was sent.") }
+        }
         let account = try mailAccount(arguments)
         guard let kind = arguments["kind"]?.stringValue.flatMap({ raw -> MailOutgoing.Kind? in
             switch raw {
@@ -1421,6 +1434,21 @@ final class MCPMailTools {
         defer { isConfirming = false }
         // Read only now, past every limit: a refused call downloads and reads nothing.
         let files = try await fetchAttachments(attachmentRequests)
+        let approval: ReviewedMail.Receipt?
+        if reviewed {
+            guard let verifier = reviewedMail, let proof = arguments["client_approval"]?.stringValue,
+                  let route = arguments["kind"]?.stringValue, ownDomain != nil, !body.isEmpty,
+                  all.allSatisfy({ Self.isExternal($0, ownDomain: ownDomain) == false }),
+                  arguments["body"] == .string(body), arguments["account_id"] == .string(account.id.uuidString),
+                  let receipt = try? verifier.take(
+                    proof, at: clock(), account: account.id, kind: route, source: original.map { handle($0.ref.id) } ?? "",
+                    subject: original?.subject ?? subjectArgument, body: body, to: to, cc: cc, files: files.map(\.file)
+                  )
+            else { return .failure(.invalidArgument, "The review expired or does not match this email. Review it again. Nothing was sent.") }
+            approval = receipt
+        } else {
+            approval = nil
+        }
 
         // A draft first, read back: for a reply Exchange works the recipients out itself (the
         // original's Reply-To, everyone on a reply-all) and may add them to the ones asked for.
@@ -1435,6 +1463,10 @@ final class MCPMailTools {
             }
             do {
                 let message = try await request(account, context: "mcp.mail.review") { try await $0.mailDraftForReview(ref) }
+                if let approval {
+                    guard approval.valid(at: clock()), message.id == ref.id,
+                          approval.permits(message, subject: shownSubject) else { throw MailError.recipientsUnverified }
+                }
                 prepared = try MailPreparedSend.make(draft: message, outgoing: outgoing)
             } catch {
                 discardDraft(ref, account)
@@ -1488,7 +1520,17 @@ final class MCPMailTools {
         )
 
         panelTimes.append(now)
-        let answer = await confirmer.confirm(proposal, timeout: panelTimeout)
+        let answer: MCPConfirmationOutcome
+        if approval != nil {
+            guard !Task.isCancelled, isEnabled(), canSend(),
+                  files.isEmpty || (canAttachFiles() && canDownloadAttachments()) else {
+                discardDraft(prepared.draft, account)
+                return .failure(.cancelled, "Mail review cancelled. Nothing was sent.")
+            }
+            answer = .confirmed
+        } else {
+            answer = await confirmer.confirm(proposal, timeout: panelTimeout)
+        }
         if answer != .confirmed { discardDraft(prepared.draft, account) }
         if answer == .rejected || answer == .timedOut { lastDecline = clock() }
         let finalFormat = proposal.hasInlineImages ? format : choice.value

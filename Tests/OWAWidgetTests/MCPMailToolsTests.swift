@@ -1,4 +1,5 @@
 import XCTest
+import CryptoKit
 @testable import OWAWidget
 
 /// The MCP mail tools over a real `CalendarService` with a fake Exchange account: no network,
@@ -314,7 +315,8 @@ final class MCPMailToolsTests: XCTestCase {
     private func makeTools(
         read: Bool = true, send: Bool = true, organize: Bool = true, arrange: Bool = true, attachments: Bool = true, marker: MCPMailReadMarking? = nil, draftWindow: Bool = true,
         accessGuard: MCPAccessGuard? = nil, readSwitch: (() -> Bool)? = nil, attachFiles: Bool = true, home: URL? = nil,
-        uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        reviewedMail: ReviewedMail? = nil
     ) -> MCPMailTools {
         if marker == nil, mailService == nil {
             mailService = MailService(backend: service, defaults: UserDefaults(suiteName: "mcp-mail-\(UUID().uuidString)")!)
@@ -339,7 +341,8 @@ final class MCPMailToolsTests: XCTestCase {
             clock: { Self.fixtureNow },
             timeZone: { TimeZone(identifier: "Europe/Moscow")! },
             uptime: uptime,
-            homeDirectory: home ?? FileManager.default.temporaryDirectory.appendingPathComponent("no-home-\(UUID().uuidString)")
+            homeDirectory: home ?? FileManager.default.temporaryDirectory.appendingPathComponent("no-home-\(UUID().uuidString)"),
+            reviewedMail: reviewedMail
         )
         tools.refinerDelay = .zero
         return tools
@@ -2274,6 +2277,96 @@ final class MCPMailToolsTests: XCTestCase {
 
         let decoded = try JSONDecoder().decode(MCPSettings.self, from: Data(#"{"serverEnabled":true,"mailRead":true}"#.utf8))
         XCTAssertFalse(decoded.mailArrange, "off for settings saved before the switch")
+    }
+
+    // MARK: - Local review (in-memory fixture, no real account or review key)
+
+    private func signedRequest(
+        _ key: Curve25519.Signing.PrivateKey, delay: Int64 = 15, offset: Int64 = 0,
+        files: [ReviewedMail.File] = []
+    ) throws -> [String: JSONValue] {
+        let issued = Int64(Self.fixtureNow.timeIntervalSince1970) + offset
+        let receipt = ReviewedMail.Receipt(
+            scope: ReviewedMail.scope, nonce: UUID(), armed: issued - delay, issued: issued, account: account.id,
+            kind: "new", source: "", subject: "Example", bodySHA256: ReviewedMail.digest(Data("Reviewed.".utf8)),
+            to: ["g.miller@example.com"], cc: [], files: files
+        )
+        let payload = try JSONEncoder().encode(receipt)
+        let proof = try key.signature(for: payload).base64EncodedString() + "." + payload.base64EncodedString()
+        return [
+            "account_id": .string(account.id.uuidString), "kind": "new", "subject": "Example",
+            "to": ["g.miller@example.com"], "cc": [], "body_format": "text", "body": "Reviewed.",
+            "use_signature": false, "client_approval": .string(proof),
+        ]
+    }
+
+    func testReviewedMailOneUseAndNoSecondPanel() async throws {
+        let key = Curve25519.Signing.PrivateKey()
+        let store = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: store) }
+        let client = ReviewedMail(publicKey: key.publicKey.rawRepresentation, used: store)
+        let args = try signedRequest(key)
+        let ok = try object(await makeTools(reviewedMail: client).call(name: "prepare_mail", arguments: args, client: nil))
+        XCTAssertEqual(ok["sent"], true)
+        let again = await makeTools(reviewedMail: client).call(name: "prepare_mail", arguments: args, client: nil)
+        XCTAssertTrue(again.isError)
+        XCTAssertTrue(confirmer.proposals.isEmpty)
+        let sent = await provider.sent
+        XCTAssertEqual(sent.count, 1)
+    }
+
+    func testReviewedMailRejectsAlteredRecipientOrUnverifiedFields() async throws {
+        let key = Curve25519.Signing.PrivateKey()
+        let store = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: store) }
+        let client = ReviewedMail(publicKey: key.publicKey.rawRepresentation, used: store)
+        let args = try signedRequest(key)
+        let unpaired = await makeTools().call(name: "prepare_mail", arguments: args, client: nil)
+        XCTAssertTrue(unpaired.isError)
+        let changes: [String: JSONValue] = [
+            "client_approval": true, "to": ["someone@example.com"], "cc": ["someone@example.com"],
+            "bcc": ["hidden@example.com"], "body": "Changed", "subject": "Changed", "body_format": "html",
+            "use_signature": true, "account_id": .string(UUID().uuidString), "message_id": "unexpected",
+        ]
+        let tools = makeTools(reviewedMail: client)
+        for (field, value) in changes {
+            var changed = args
+            changed[field] = value
+            let result = await tools.call(name: "prepare_mail", arguments: changed, client: nil)
+            XCTAssertTrue(result.isError, field)
+        }
+        for invalid in [try signedRequest(.init()), try signedRequest(key, delay: 14), try signedRequest(key, offset: -90),
+                        try signedRequest(key, files: [.init(name: "missing", sha256: "", size: 15)])] {
+            let result = await tools.call(name: "prepare_mail", arguments: invalid, client: nil)
+            XCTAssertTrue(result.isError)
+        }
+        await provider.setDraftExtraTo([MailAddress(name: "Extra", email: "extra@example.com")])
+        let mismatch = await tools.call(name: "prepare_mail", arguments: args, client: nil)
+        XCTAssertTrue(mismatch.isError)
+        let sent = await provider.sent
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertTrue(confirmer.proposals.isEmpty)
+    }
+
+    func testReviewedNativeEMLPassesUnmodifiedToUpload() async throws {
+        await addPlanThread()
+        let key = Curve25519.Signing.PrivateKey()
+        let store = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: store) }
+        let tools = makeTools(reviewedMail: ReviewedMail(publicKey: key.publicKey.rawRepresentation, used: store))
+        let item = try object(await tools.call(name: "get_mail_message", arguments: [
+            "message_id": "MSG-PLAN-FULL-ID-00000000000", "include_eml": true
+        ], client: nil))
+        let eml = try XCTUnwrap(item["eml"])
+        let data = Data("From: a@example.test\r\nSubject: Example\r\n\r\nOriginal\r\n".utf8)
+        var args = try signedRequest(key, files: [.init(name: try XCTUnwrap(eml["name"]?.stringValue),
+                                                         sha256: ReviewedMail.digest(data), size: data.count)])
+        args["attachments"] = [["attachment_id": try XCTUnwrap(eml["attachment_id"])]]
+        let result = try object(await tools.call(name: "prepare_mail", arguments: args, client: nil))
+        XCTAssertEqual(result["sent"], true)
+        let upload = await provider.uploaded
+        XCTAssertEqual(upload.values.first?.first?.data, data)
+        XCTAssertTrue(confirmer.proposals.isEmpty)
     }
 
     // MARK: - Exchange MIME

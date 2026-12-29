@@ -2358,9 +2358,10 @@ final class MCPMailToolsTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: store) }
         let tools = makeTools(reviewedMail: ReviewedMail(publicKey: key.publicKey.rawRepresentation, used: store))
         let bytes = Data([137, 80, 78, 71, 13, 10, 26, 10])
-        func image(_ id: String, inline: Bool = true, cid: String = "figure@local") -> MailAttachmentInfo {
-            MailAttachmentInfo(id: id, name: "chart.png", contentType: "image/png", size: bytes.count,
-                               isInline: inline, contentID: cid, isItemAttachment: false)
+        func image(_ id: String, inline: Bool = true, cid: String? = "figure@local", name: String = "chart.png",
+                   size: Int = 297_084, item: Bool = false, type: String = "image/png") -> MailAttachmentInfo {
+            MailAttachmentInfo(id: id, name: name, contentType: type, size: size,
+                               isInline: inline, contentID: cid, isItemAttachment: item)
         }
         let original = message("SOURCE-REPLY-ORIGINAL-000000000", in: "thread", isRead: true, received: 1_792_000_000,
                                body: #"<div>See chart<img src="cid:figure@local"></div>"#, attachments: [image("source")])
@@ -2390,7 +2391,9 @@ final class MCPMailToolsTests: XCTestCase {
         XCTAssertEqual(substituted.json["structuredContent"]?["draft_issue"], "attachments")
         XCTAssertEqual(substituted.json["structuredContent"]?["delivery_state"], "not_sent")
         await provider.setAttachment("copy", bytes)
-        for images in [[image("copy", inline: false)], [image("copy", cid: "extra")], [image("copy"), image("copy")]] {
+        for images in [[image("copy", name: "extra.png")], [image("copy", name: "chart.exe")],
+                       [image("copy", type: "text/html")], [image("copy", item: true)], [image("source")],
+                       [image("copy", size: 5_000_001)], [image("copy"), image("copy")]] {
             await provider.setReplyReview(subject: "RE: Budget", images: images)
             let rejected = try await submit()
             XCTAssertEqual(rejected.json["structuredContent"]?["draft_issue"], "attachments")
@@ -2400,7 +2403,12 @@ final class MCPMailToolsTests: XCTestCase {
         XCTAssertEqual(changedSubject.json["structuredContent"]?["draft_issue"], "subject")
         let before = await provider.sent
         XCTAssertTrue(before.isEmpty)
-        await provider.setReplyReview(subject: "Re:Budget", images: [image("copy")])
+        await provider.setReplyReview(subject: "Re:Budget", images: [image("copy", inline: false, cid: nil,
+                                                                          size: 249_347, type: "application/octet-stream")])
+        await provider.setAttachment("copy", Data("not an image".utf8))
+        let invalid = try await submit()
+        XCTAssertEqual(invalid.json["structuredContent"]?["draft_issue"], "attachments")
+        await provider.setAttachment("copy", bytes)
         let accepted = try await submit()
         XCTAssertEqual(accepted.json["structuredContent"]?["sent"], true)
         XCTAssertNil(accepted.json["structuredContent"]?["draft_issue"])

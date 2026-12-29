@@ -1318,34 +1318,78 @@ final class MCPMailTools {
 
     // MARK: - prepare_mail
 
-    /// Exchange can preserve embedded images from the quoted message on a reply.
-    /// Verify the actual payloads as well as their source; never allow new files here.
+    /// An Exchange reply can repackage a visible image from its quote. Size includes
+    /// storage overhead, and text replies can lose IsInline and ContentId. Only the
+    /// exact bytes of one referenced source image may back each draft attachment.
     private func verifyQuotedImages(_ message: MailMessage, original: MailMessage?, account: CalendarAccount) async throws {
         guard !message.attachments.isEmpty else { return }
-        let refusal = ReviewedMail.DraftIssue.attachments
         let limit = 5_000_000
-        guard let original, message.attachments.count <= 4, canDownloadAttachments(), canAttachFiles()
-        else { throw refusal }
+        func refusal(_ reason: String) -> ReviewedMail.DraftIssue {
+            DiagnosticLog.event("Mail quote refused reason=\(reason)")
+            return .attachments
+        }
+        guard let original, original.id != message.id, message.attachments.count <= 4,
+              canDownloadAttachments(), canAttachFiles() else { throw refusal("scope") }
         let html = MailHTMLDocument.clientHTML(original.bodyHTML, keepAttachedImages: true)
-        var ids = Set(MailHTMLDocument.inlineImageReferences(in: html))
-        for copy in message.attachments {
-            guard copy.isInline, !copy.isItemAttachment, (1...limit).contains(copy.size),
-                  ["image/png", "image/jpeg", "image/gif"].contains(copy.contentType.lowercased()),
-                  let id = copy.contentID?.lowercased(), !id.isEmpty, ids.remove(id) != nil
-            else { throw refusal }
-            let candidates = original.attachments.filter { $0.contentID?.lowercased() == id }
-            guard candidates.count == 1, let source = candidates.first, source.isInline, !source.isItemAttachment,
-                  source.contentType.lowercased() == copy.contentType.lowercased(), source.name == copy.name,
-                  source.size == copy.size, source.id != copy.id, canDownloadAttachments()
-            else { throw refusal }
-            let expected = try await request(account, context: "mcp.mail.quotedImage") {
-                try await $0.mailAttachment(id: source.id, maxBytes: limit)
+        let references = Set(MailHTMLDocument.inlineImageReferences(in: html))
+        func cid(_ item: MailAttachmentInfo) -> String {
+            (item.contentID ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "<> ")).lowercased()
+        }
+        func media(_ item: MailAttachmentInfo) -> String? {
+            guard !item.isItemAttachment, !item.id.isEmpty, (0...limit).contains(item.size) else { return nil }
+            let declared = item.contentType.lowercased().components(separatedBy: ";")[0]
+            let type: String
+            switch (item.name as NSString).pathExtension.lowercased() {
+            case "png": type = "image/png"
+            case "jpeg", "jpg": type = "image/jpeg"
+            case "gif": type = "image/gif"
+            default: return nil
             }
-            guard !expected.isEmpty, canDownloadAttachments() else { throw refusal }
+            return declared == type || declared == "application/octet-stream" ? type : nil
+        }
+        func isImage(_ data: Data, _ type: String) -> Bool {
+            switch type {
+            case "image/png": data.starts(with: [137, 80, 78, 71, 13, 10, 26, 10])
+            case "image/jpeg": data.starts(with: [255, 216, 255])
+            case "image/gif": data.starts(with: "GIF87a".utf8) || data.starts(with: "GIF89a".utf8)
+            default: false
+            }
+        }
+        let groups = Dictionary(grouping: original.attachments, by: cid)
+        var sources = original.attachments.filter {
+            let id = cid($0)
+            return !id.isEmpty && references.contains(id) && groups[id]?.count == 1 && media($0) != nil
+        }
+        guard sources.count >= message.attachments.count, sources.count <= 16 else { throw refusal("references") }
+        var seen = Set<String>()
+        var originals: [String: Data] = [:]
+        for copy in message.attachments {
+            guard let type = media(copy), seen.insert(copy.id).inserted,
+                  !original.attachments.contains(where: { $0.id == copy.id }),
+                  canDownloadAttachments(), canAttachFiles() else { throw refusal("file") }
+            let candidates = sources.indices.filter { index in
+                let source = sources[index]
+                return media(source) == type && source.name == copy.name
+                    && (cid(copy).isEmpty || cid(copy) == cid(source) || (copy.isInline && !references.contains(cid(copy))))
+            }
+            guard !candidates.isEmpty else { throw refusal("source") }
             let actual = try await request(account, context: "mcp.mail.reviewImage") {
                 try await $0.mailAttachment(id: copy.id, maxBytes: limit)
             }
-            guard expected == actual, canDownloadAttachments(), canAttachFiles() else { throw refusal }
+            guard actual.count <= limit, isImage(actual, type) else { throw refusal("format") }
+            var matched: Int?
+            for index in candidates {
+                guard canDownloadAttachments(), canAttachFiles() else { throw refusal("permission") }
+                let id = sources[index].id
+                if originals[id] == nil {
+                    originals[id] = try await request(account, context: "mcp.mail.quotedImage") {
+                        try await $0.mailAttachment(id: id, maxBytes: limit)
+                    }
+                }
+                if originals[id] == actual { matched = index; break }
+            }
+            guard let matched, canDownloadAttachments(), canAttachFiles() else { throw refusal("contents") }
+            sources.remove(at: matched)
         }
     }
 

@@ -430,6 +430,47 @@ enum OWAMailParsers {
             .compactMap(message(from:))
     }
 
+    /// IdOnly + IncludeMimeContent. Refuse an ordinary item without the requested MIME.
+    static func mime(_ data: Data, id: String, maxBytes: Int) throws -> Data {
+        let rows = responseItems(try json(data)).flatMap { ($0["Items"] as? [[String: Any]]) ?? [] }
+        guard rows.count == 1, let row = rows.first, itemRef(row["ItemId"])?.id == id else {
+            throw MailError.notFound
+        }
+        let raw = row["MimeContent"] ?? row["MIMEContent"]
+        guard let encoded = raw as? String ?? (raw as? [String: Any])?["Value"] as? String else {
+            throw MailError.notSupported
+        }
+        return try checkedMIME(encoded, maxBytes: maxBytes)
+    }
+
+    static func mimeSOAP(_ xml: String, id: String, maxBytes: Int) throws -> Data {
+        guard !xml.contains("<!DOCTYPE") else { throw OWAError.invalidResponse }
+        let document = try XMLDocument(xmlString: xml, options: [.nodeLoadExternalEntitiesNever])
+        let messages = try document.nodes(forXPath: "//*[local-name()='GetItemResponseMessage']/*[local-name()='Items']/*")
+        guard messages.count == 1, let item = messages.first,
+              try item.nodes(forXPath: "./*[local-name()='ItemId']/@Id").first?.stringValue == id else {
+            throw MailError.notFound
+        }
+        guard let encoded = try item.nodes(forXPath: "./*[local-name()='MimeContent']").first?.stringValue else {
+            throw MailError.notSupported
+        }
+        return try checkedMIME(encoded, maxBytes: maxBytes)
+    }
+
+    private static func checkedMIME(_ encoded: String, maxBytes: Int) throws -> Data {
+        guard maxBytes > 0 else { throw MailError.tooLarge(0) }
+        let limit = min(maxBytes, OWAClient.mailAttachmentLimit)
+        let count = encoded.utf8.count
+        guard count <= (limit + 2) / 3 * 4 + limit / 8 + 16 else { throw MailError.tooLarge(count / 4 * 3) }
+        let value = encoded.components(separatedBy: .whitespacesAndNewlines).joined()
+        guard let bytes = Data(base64Encoded: value), !bytes.isEmpty else { throw OWAError.invalidResponse }
+        guard bytes.count <= limit else { throw MailError.tooLarge(bytes.count) }
+        let preview = bytes.prefix(256 * 1024)
+        guard let separator = preview.range(of: Data("\r\n\r\n".utf8)) ?? preview.range(of: Data("\n\n".utf8)),
+              preview[..<separator.lowerBound].contains(0x3A) else { throw OWAError.invalidResponse }
+        return bytes
+    }
+
     /// New ids and change keys from `UpdateItem` / `MoveItem`, in request order.
     static func updatedRefs(_ data: Data) throws -> [MailItemRef] {
         let parsed = try json(data)

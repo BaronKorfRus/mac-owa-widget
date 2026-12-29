@@ -264,6 +264,32 @@ enum OWAMailPayloads {
         ]
     }
 
+    /// The reading shape requests normalized HTML. A mail export must instead ask
+    /// Exchange to serialize the item as a complete MIME entity, including files.
+    static func getMIME(_ ref: MailItemRef, timeZoneID: String) -> [String: Any] {
+        [
+            "__type": "GetItemJsonRequest:#Exchange",
+            "Header": header(version: "V2017_08_18", timeZoneID: timeZoneID),
+            "Body": [
+                "__type": "GetItemRequest:#Exchange",
+                "ItemShape": [
+                    "__type": "ItemResponseShape:#Exchange", "BaseShape": "IdOnly",
+                    "IncludeMimeContent": true,
+                ] as [String: Any],
+                "ItemIds": [itemID(ref)],
+            ] as [String: Any],
+        ]
+    }
+
+    static func getMIMESoap(_ ref: MailItemRef) -> String {
+        soapEnvelope("""
+            <m:GetItem>
+              <m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:IncludeMimeContent>true</t:IncludeMimeContent></m:ItemShape>
+              <m:ItemIds>\(itemIDXML(ref))</m:ItemIds>
+            </m:GetItem>
+        """)
+    }
+
     // MARK: - Changes in the user's own mailbox
 
     static func updateItem(_ target: MailItemTarget, update: MailItemUpdate, timeZoneID: String) -> [String: Any] {

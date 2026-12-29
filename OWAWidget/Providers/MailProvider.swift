@@ -29,6 +29,8 @@ protocol MailProvider: Actor {
     func mailThread(conversationID: String, ignoringFolders: [String]) async throws -> MailThread
     /// One message in full (with the quoted history). Does not mark it as read.
     func mailMessage(_ ref: MailItemRef) async throws -> MailMessage
+    /// MIME exported by the mailbox. Never reassemble it from the displayed body.
+    func mailMIME(_ ref: MailItemRef, maxBytes: Int) async throws -> Data
     func mailAttachment(id: String, maxBytes: Int) async throws -> Data
     /// An attachment written straight to `destination` (replacing a file there), whatever its
     /// size: the mail window's Save and Quick Look.
@@ -69,6 +71,10 @@ protocol MailProvider: Actor {
 /// One request per conversation and all-or-nothing updates: what a provider without batched
 /// requests (and the test fakes) does. The Exchange provider batches both.
 extension MailProvider {
+    func mailMIME(_ ref: MailItemRef, maxBytes: Int) async throws -> Data {
+        throw MailError.notSupported
+    }
+
     func mailAttachFiles(_ files: [MailOutgoingFile], to draft: MailItemRef) async throws -> MailItemRef {
         throw MailError.notSupported
     }

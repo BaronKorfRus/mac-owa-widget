@@ -465,6 +465,8 @@ extension MCPToolRegistry {
                 "properties": [
                     "message_id": ["type": "string", "description": "message_id from get_mail_thread."],
                     "include_html": ["type": "boolean", "description": .string(includeHTMLDescription)],
+                    "include_eml": ["type": "boolean", "description": "Also ask Exchange for the complete MIME of this ordinary message including its quoted history and files. Requires download_attachments. Returns eml with a temporary attachment_id for get_mail_attachment or prepare_mail, name, size, type and sha256. Expires after 5 minutes of inactivity."],
+                    "all_recipients": ["type": "boolean", "description": "Request the full visible To and CC lists for one message (up to 1000). If more_recipients is present, the list is incomplete."],
                     "account_id": ["type": "string", "description": .string(mailAccountDescription)],
                 ],
                 "required": ["message_id"],

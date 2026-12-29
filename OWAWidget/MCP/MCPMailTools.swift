@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import OWAWidgetMCPShared
 
 /// What `set_mail_read` marks through: `MailService`, so the app's counts follow the mark.
@@ -1195,7 +1196,17 @@ final class MCPMailTools {
         let account = try mailAccount(arguments)
         let id = try requiredID(arguments, "message_id", from: "get_mail_thread")
         let includeHTML = try optionalBool(arguments, "include_html") ?? false
-        let message = try await request(account, context: "mcp.mail.message") { try await $0.mailMessage(MailItemRef(id: id, changeKey: nil)) }
+        let export = try optionalBool(arguments, "include_eml") ?? false
+        let allRecipients = try optionalBool(arguments, "all_recipients") ?? false
+        if export && !canDownloadAttachments() {
+            return .failure(.settingOff(.downloadAttachments, Self.attachmentsDisabledMessage))
+        }
+        let message = try await request(account, context: "mcp.mail.message") { provider in
+            let ref = MailItemRef(id: id, changeKey: nil)
+            // Both are read-only GetItem requests. Review uses the larger recipient limit.
+            if allRecipients { return try await provider.mailDraftForReview(ref) }
+            return try await provider.mailMessage(ref)
+        }
         let ownDomain = Self.domain(await ownAddress(account))
         var budget = Self.maxFullMessageCharacters
         // One message: its markup whole, however long.
@@ -1204,6 +1215,22 @@ final class MCPMailTools {
         var result = commonFields(coder, account)
         result["message"] = messageJSON(message, coder, accountID: account.id, ownDomain: ownDomain, characterLimit: Self.maxFullMessageCharacters, includeHTML: includeHTML, meetings: &meetings, budget: &budget, htmlBudget: &htmlBudget)
         result["open_url"] = openURL(.message(id: message.ref.id, accountID: linkAccountID(account)))
+        if export {
+            guard message.kind == .note, !message.isDraft, message.ref.id == id else {
+                throw ToolError(.notSupported, "Only an ordinary, readable mail message can be exported as EML.")
+            }
+            let bytes = try await request(account, context: "mcp.mail.export") {
+                try await $0.mailMIME(message.ref, maxBytes: MCPAttachmentStore.byteLimit)
+            }
+            guard canDownloadAttachments() else { return .failure(.settingOff(.downloadAttachments, Self.attachmentsDisabledMessage)) }
+            guard isEnabled() else { return .failure(.settingOff(.readMail, Self.disabledMessage, code: .mailNotAllowed)) }
+            let entry = try attachmentStore.rememberMIME(bytes, accountID: account.id, message: message)
+            result["eml"] = .object([
+                "attachment_id": .string(handle(entry.id)), "name": .string(entry.name),
+                "type": .string(entry.contentType), "size": .int(Int64(bytes.count)),
+                "sha256": .string(SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()),
+            ])
+        }
         if let conversation = message.conversationID { result["thread_id"] = .string(handle(conversation)) }
         return .success(result)
     }

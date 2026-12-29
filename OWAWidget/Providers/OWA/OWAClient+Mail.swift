@@ -62,7 +62,7 @@ extension OWAClient {
     ///   as they are (a file's base64), so they are never escaped character by character.
     func mailServiceCall(
         action: String, payload: [String: Any], mayRepeat: Bool = true, uncertainAsMail: Bool = true,
-        rawContent: Data? = nil, attempt: Int = 0
+        rawContent: Data? = nil, captureResponse: Bool = true, attempt: Int = 0
     ) async throws -> Data {
         let canary = try await ensureCanary()
         try Task.checkCancellation()
@@ -112,7 +112,7 @@ extension OWAClient {
         #if DEBUG
         mailTrace("\(action) status=\(http.statusCode) bytes=\(data.count) ms=\(durationMS)")
         // The last answer per action, encrypted like every other trace; overwritten each time.
-        DebugLogLocation.write(data, to: "mail-\(action.lowercased())-last.json")
+        if captureResponse { DebugLogLocation.write(data, to: "mail-\(action.lowercased())-last.json") }
         #endif
 
         if OWAError.isSessionStaleStatus(http.statusCode) {
@@ -121,7 +121,7 @@ extension OWAClient {
             try await authenticate()
             return try await mailServiceCall(
                 action: action, payload: payload, mayRepeat: mayRepeat, uncertainAsMail: uncertainAsMail,
-                rawContent: rawContent, attempt: attempt + 1
+                rawContent: rawContent, captureResponse: captureResponse, attempt: attempt + 1
             )
         }
         guard (200..<300).contains(http.statusCode) else {
@@ -267,6 +267,21 @@ extension OWAClient {
         let data = try await mailServiceCall(action: "GetItem", payload: OWAMailPayloads.getItem(ref, timeZoneID: windowsTimezoneID()))
         guard let message = try OWAMailParsers.messages(data).first else { throw MailError.notFound }
         return message
+    }
+
+    func mailMIME(_ ref: MailItemRef, maxBytes: Int) async throws -> Data {
+        do {
+            let payload = OWAMailPayloads.getMIME(ref, timeZoneID: windowsTimezoneID())
+            let data = try await mailServiceCall(action: "GetItem", payload: payload, captureResponse: false)
+            return try OWAMailParsers.mime(data, id: ref.id, maxBytes: maxBytes)
+        } catch {
+            // Only a missing MIME field or unsupported shape merits an alternate read.
+            guard (error as? MailError) == .notSupported || Self.owaRequestNotTaken(error) else { throw error }
+            try Task.checkCancellation()
+            let xml = try await ewsCall(action: "GetItem", soap: OWAMailPayloads.getMIMESoap(ref),
+                                        mayRepeat: true, note: "MIME export")
+            return try OWAMailParsers.mimeSOAP(xml, id: ref.id, maxBytes: maxBytes)
+        }
     }
 
     /// Downloads an attachment. The URL carries the CANARY, so it is never logged.

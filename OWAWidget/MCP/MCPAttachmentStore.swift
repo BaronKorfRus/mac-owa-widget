@@ -22,6 +22,8 @@ final class MCPAttachmentStore {
         var fromMeeting = false
         /// What named it, for prepare_mail's panel: "from the email …" / "from the meeting …".
         var source: Source?
+        /// A short-lived MIME export, never a GetFileAttachment target.
+        var isMessageExport = false
     }
 
     enum Source: Sendable, Equatable {
@@ -66,6 +68,25 @@ final class MCPAttachmentStore {
 
     func entry(_ id: String) -> Entry? { entries[id] }
 
+    func rememberMIME(_ data: Data, accountID: UUID, message: MailMessage) throws -> Entry {
+        guard !data.isEmpty, data.count <= Self.byteLimit else { throw MailError.tooLarge(data.count) }
+        let subject = MailAttachmentInfo.readableName(message.subject)
+            .components(separatedBy: CharacterSet(charactersIn: "/\\:*?\"<>|")).joined(separator: "-")
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        var name = String(subject.prefix(100))
+        while name.utf8.count > 190 { name.removeLast() }
+        let entry = Entry(
+            id: "eml-" + UUID().uuidString, accountID: accountID,
+            name: (name.isEmpty ? "Message" : name) + ".eml", contentType: "message/rfc822",
+            size: data.count, isItemAttachment: false,
+            source: .mail(subject: message.subject, from: message.from?.displayName ?? ""), isMessageExport: true
+        )
+        dropExpired()
+        remember(entry)
+        keep(entry.id, data)
+        return entry
+    }
+
     var cachedBytes: Int { files.values.reduce(0) { $0 + $1.data.count } }
 
     /// The file's bytes: from memory, or from `download` once. A download outlives a call that
@@ -76,6 +97,7 @@ final class MCPAttachmentStore {
             touch(id, file.data)
             return file.data
         }
+        if entries[id]?.isMessageExport == true { throw MailError.notFound }
         if let running = downloads[id] { return try await running.value }
         let task = Task { @MainActor in try await download() }
         downloads[id] = task

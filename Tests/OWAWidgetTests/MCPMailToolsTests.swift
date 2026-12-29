@@ -116,6 +116,10 @@ final class MCPMailToolsTests: XCTestCase {
             guard let message = threads.values.flatMap(\.messages).first(where: { $0.ref.id == ref.id }) else { throw MailError.notFound }
             return message
         }
+        func mailMIME(_ ref: MailItemRef, maxBytes: Int) async throws -> Data {
+            calls.append("mime")
+            return Data("From: a@example.test\r\nSubject: Example\r\n\r\nOriginal\r\n".utf8)
+        }
         /// Attachment bytes by id, as `GetFileAttachment` sends them: the whole file.
         private var attachmentBytes: [String: Data] = [:]
         func setAttachment(_ id: String, _ data: Data) { attachmentBytes[id] = data }
@@ -2270,6 +2274,61 @@ final class MCPMailToolsTests: XCTestCase {
 
         let decoded = try JSONDecoder().decode(MCPSettings.self, from: Data(#"{"serverEnabled":true,"mailRead":true}"#.utf8))
         XCTAssertFalse(decoded.mailArrange, "off for settings saved before the switch")
+    }
+
+    // MARK: - Exchange MIME
+
+    func testNativeEMLNeedsDownloadPermissionAndIsByteExact() async throws {
+        await addPlanThread()
+        let args: [String: JSONValue] = ["message_id": "MSG-PLAN-FULL-ID-00000000000", "include_eml": true]
+        let refused = await makeTools(attachments: false).call(name: "get_mail_message", arguments: args, client: nil)
+        XCTAssertRefusal(refused, .settingDisabled)
+        let tools = makeTools()
+        let ordinary = try object(await tools.call(name: "get_mail_message", arguments: ["message_id": args["message_id"]!], client: nil))
+        XCTAssertNil(ordinary["eml"])
+        let result = try object(await tools.call(name: "get_mail_message", arguments: args, client: nil))
+        let export = try XCTUnwrap(result["eml"])
+        let id = try XCTUnwrap(export["attachment_id"])
+        XCTAssertEqual(export["type"], "message/rfc822")
+        XCTAssertEqual(export["sha256"]?.stringValue?.count, 64)
+        XCTAssertTrue(export["name"]?.stringValue?.hasSuffix(".eml") == true)
+        let download = await tools.call(name: "get_mail_attachment", arguments: ["attachment_id": id], client: nil)
+        let encoded = try XCTUnwrap(download.json["content"]?.arrayValue?.last?["resource"]?["blob"]?.stringValue)
+        XCTAssertEqual(Data(base64Encoded: encoded), Data("From: a@example.test\r\nSubject: Example\r\n\r\nOriginal\r\n".utf8))
+        let calls = await provider.calls
+        XCTAssertEqual(calls.filter { $0 == "mime" }.count, 1)
+        XCTAssertFalse(calls.contains { $0.hasPrefix("attachment:") })
+    }
+
+    func testNativeEMLProtectedIsNotExported() async {
+        await addPlanThread(kind: .protected)
+        let denied = await makeTools().call(name: "get_mail_message", arguments: [
+            "message_id": "MSG-PLAN-FULL-ID-00000000000", "include_eml": true
+        ], client: nil)
+        XCTAssertTrue(denied.isError)
+        let calls = await provider.calls
+        XCTAssertFalse(calls.contains("mime"))
+    }
+
+    func testNativeEMLExchangeShapes() async throws {
+        let bytes = Data("Subject: Example\r\n\r\nDo not trim this.\r\n".utf8)
+        let encoded = bytes.base64EncodedString()
+        let data = Data("""
+        {"Body":{"ResponseMessages":{"Items":[{"ResponseCode":"NoError","Items":[{"ItemId":{"Id":"exact"},"MimeContent":{"Value":"\(encoded)"}}]}]}}}
+        """.utf8)
+        let xml = """
+        <m:GetItemResponseMessage xmlns:m="m" xmlns:t="t"><m:Items><t:Message><t:ItemId Id="exact"/><t:MimeContent>\(encoded)</t:MimeContent></t:Message></m:Items></m:GetItemResponseMessage>
+        """
+        XCTAssertEqual(try OWAMailParsers.mime(data, id: "exact", maxBytes: bytes.count), bytes)
+        XCTAssertEqual(try OWAMailParsers.mimeSOAP(xml, id: "exact", maxBytes: bytes.count), bytes)
+        XCTAssertThrowsError(try OWAMailParsers.mime(data, id: "other", maxBytes: 100))
+        XCTAssertThrowsError(try OWAMailParsers.mimeSOAP(xml, id: "other", maxBytes: 100))
+        XCTAssertThrowsError(try OWAMailParsers.mime(data, id: "exact", maxBytes: bytes.count - 1))
+        XCTAssertThrowsError(try OWAMailParsers.mimeSOAP(xml.replacingOccurrences(of: encoded, with: "eA=="), id: "exact", maxBytes: 100))
+        let ref = MailItemRef(id: "exact", changeKey: nil)
+        let shape = (OWAMailPayloads.getMIME(ref, timeZoneID: "UTC")["Body"] as? [String: Any])?["ItemShape"] as? [String: Any]
+        XCTAssertTrue(shape?["IncludeMimeContent"] as? Bool == true)
+        XCTAssertTrue(OWAMailPayloads.getMIMESoap(ref).contains("<t:IncludeMimeContent>true</t:IncludeMimeContent>"))
     }
 
     // MARK: - include_html

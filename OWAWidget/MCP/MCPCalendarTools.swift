@@ -185,7 +185,8 @@ final class MCPCalendarTools {
         result["settings"] = settingsJSON()
         if let verifier = ReviewedMail.local, settings().isOn(.prepareMail) {
             result["reviewed_mail"] = [
-                "scope": .string(ReviewedMail.scope), "key_id": .string(verifier.keyID), "minimum_delay": 15,
+                "scope": .string(ReviewedMail.scope), "key_id": .string(verifier.keyID),
+                "minimum_delay": .int(ReviewedMail.minimumDelay),
             ]
         }
         return .success(result)

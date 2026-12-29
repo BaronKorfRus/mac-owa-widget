@@ -2284,7 +2284,7 @@ final class MCPMailToolsTests: XCTestCase {
     // MARK: - Local review (in-memory fixture, no real account or review key)
 
     private func signedRequest(
-        _ key: Curve25519.Signing.PrivateKey, delay: Int64 = 15, offset: Int64 = 0,
+        _ key: Curve25519.Signing.PrivateKey, delay: Int64 = 10, offset: Int64 = 0,
         files: [ReviewedMail.File] = []
     ) throws -> [String: JSONValue] {
         let issued = Int64(Self.fixtureNow.timeIntervalSince1970) + offset
@@ -2337,7 +2337,7 @@ final class MCPMailToolsTests: XCTestCase {
             let result = await tools.call(name: "prepare_mail", arguments: changed, client: nil)
             XCTAssertTrue(result.isError, field)
         }
-        for invalid in [try signedRequest(.init()), try signedRequest(key, delay: 14), try signedRequest(key, offset: -90),
+        for invalid in [try signedRequest(.init()), try signedRequest(key, delay: 9), try signedRequest(key, offset: -90),
                         try signedRequest(key, files: [.init(name: "missing", sha256: "", size: 15)])] {
             let result = await tools.call(name: "prepare_mail", arguments: invalid, client: nil)
             XCTAssertTrue(result.isError)
@@ -2372,7 +2372,7 @@ final class MCPMailToolsTests: XCTestCase {
         let cc = ["team@example.com", "reviewer@example.com"]
         func submit() async throws -> MCPToolResult {
             let receipt = ReviewedMail.Receipt(
-                scope: ReviewedMail.scope, nonce: UUID(), armed: issued - 15, issued: issued, account: account.id,
+                scope: ReviewedMail.scope, nonce: UUID(), armed: issued - 10, issued: issued, account: account.id,
                 kind: "reply_all", source: handle, subject: original.subject, bodySHA256: ReviewedMail.digest(Data("+ Additional".utf8)),
                 to: to, cc: cc, files: []
             )

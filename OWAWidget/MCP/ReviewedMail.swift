@@ -32,7 +32,7 @@ struct ReviewedMail: Sendable {
         func valid(at date: Date) -> Bool {
             let time = Int64(date.timeIntervalSince1970)
             return scope == ReviewedMail.scope && issued <= time + 1 && issued >= time - 75
-                && armed >= time - 135 && armed <= issued - 15 && issued <= armed + 60
+                && armed >= time - 135 && armed <= issued - ReviewedMail.minimumDelay && issued <= armed + 60
         }
 
         func checkEnvelope(_ message: MailMessage, ref: MailItemRef, subject shown: String) throws {
@@ -55,6 +55,7 @@ struct ReviewedMail: Sendable {
         }
     }
 
+    static let minimumDelay: Int64 = 10
     static let scope = "maiday.owa.mail.v1"
     let publicKey: Data
     let used: URL
